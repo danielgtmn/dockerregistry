@@ -23,9 +23,9 @@ COPY --from=builder /out/danielgtmn-dockerregistry /usr/local/bin/danielgtmn-doc
 RUN mkdir -p /auth /etc/docker/registry
 
 ENV HTTP_ADDR=:5000 \
-    REGISTRY_CONFIG_PATH=/etc/docker/registry/config.yml \
-    REGISTRY_HTPASSWD_PATH=/auth/htpasswd \
-    REGISTRY_BIN=/bin/registry
+    UIM_CONFIG_PATH=/etc/docker/registry/config.yml \
+    UIM_HTPASSWD_PATH=/auth/htpasswd \
+    UIM_REGISTRY_BIN=/bin/registry
 
 EXPOSE 5000
 
