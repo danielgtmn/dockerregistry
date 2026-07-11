@@ -1,5 +1,5 @@
 # Build the env→config entrypoint, then run on top of the official registry.
-FROM golang:1.22-alpine AS builder
+FROM golang:1.24-alpine AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./
