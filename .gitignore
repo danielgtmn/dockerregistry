@@ -1,0 +1,8 @@
+.env
+*.exe
+/bin/
+/dist/
+/danielgtmn-dockerregistry
+/coverage.out
+.DS_Store
+.serena/
