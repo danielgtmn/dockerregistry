@@ -24,11 +24,36 @@ docker push/pull
               S3 bucket
 ```
 
+## Image (GHCR)
+
+On every version tag (`v*`) GitHub Actions builds multi-arch images and pushes them to:
+
+`ghcr.io/danielgtmn/dockerregistry`
+
+```bash
+# after a release, e.g. v1.0.0
+docker pull ghcr.io/danielgtmn/dockerregistry:1.0.0
+docker pull ghcr.io/danielgtmn/dockerregistry:latest
+```
+
+Publish a version:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+# or: GitHub → Releases → Create release (tag v1.0.0)
+```
+
+If the package is private, log in first:
+
+```bash
+echo $GITHUB_TOKEN | docker login ghcr.io -u USERNAME --password-stdin
+```
+
 ## Quick start (real S3)
 
 ```bash
-docker build -t danielgtmn-dockerregistry .
-
+# from GHCR
 docker run --rm -p 5000:5000 \
   -e REGISTRY_USER=admin \
   -e REGISTRY_PASSWORD=secret \
@@ -36,7 +61,10 @@ docker run --rm -p 5000:5000 \
   -e S3_REGION=eu-central-1 \
   -e S3_ACCESS_KEY=... \
   -e S3_SECRET_KEY=... \
-  danielgtmn-dockerregistry
+  ghcr.io/danielgtmn/dockerregistry:latest
+
+# or build locally
+docker build -t danielgtmn-dockerregistry .
 ```
 
 ```bash
