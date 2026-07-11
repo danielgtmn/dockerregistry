@@ -44,12 +44,6 @@ git push origin v1.0.0
 # or: GitHub → Releases → Create release (tag v1.0.0)
 ```
 
-If the package is private, either make it public (GitHub → Packages → **dockerregistry** → Package settings → Change visibility → Public) or log in:
-
-```bash
-echo $GITHUB_TOKEN | docker login ghcr.io -u USERNAME --password-stdin
-```
-
 ### What must not go into the repo / image
 
 | OK in git | Never commit / never bake into the image |
