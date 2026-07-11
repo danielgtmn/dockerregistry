@@ -72,6 +72,23 @@ jobs:
           cache-to: type=gha,mode=max
           provenance: false
 
+      - name: Make package public (best effort)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Package name is the repo name for ghcr.io/<owner>/<repo>
+          pkg="${GITHUB_REPOSITORY#*/}"
+          owner="${GITHUB_REPOSITORY_OWNER}"
+          echo "Setting visibility of container package '$pkg' to public..."
+          # User-owned package (most common for personal accounts)
+          gh api --method PATCH \
+            -H "Accept: application/vnd.github+json" \
+            "/user/packages/container/${pkg}" \
+            -f visibility=public \
+            && echo "Package is public." \
+            || echo "Could not auto-set public (package may need one UI click once). See README."
+
       - name: Summary
         run: |
           {
@@ -86,4 +103,7 @@ jobs:
             echo '```bash'
             echo "docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
             echo '```'
+            echo ""
+            echo "If pull is unauthorized, set package visibility to **Public** under"
+            echo "GitHub → Packages → dockerregistry → Package settings."
           } >> "$GITHUB_STEP_SUMMARY"

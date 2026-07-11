@@ -44,11 +44,23 @@ git push origin v1.0.0
 # or: GitHub → Releases → Create release (tag v1.0.0)
 ```
 
-If the package is private, log in first:
+If the package is private, either make it public (GitHub → Packages → **dockerregistry** → Package settings → Change visibility → Public) or log in:
 
 ```bash
 echo $GITHUB_TOKEN | docker login ghcr.io -u USERNAME --password-stdin
 ```
+
+### What must not go into the repo / image
+
+| OK in git | Never commit / never bake into the image |
+|-----------|------------------------------------------|
+| `.env.example` (placeholders) | Real `.env` with passwords / AWS keys |
+| Source, Dockerfile, workflow | `*.pem`, private keys, kubeconfigs |
+| Fake test credentials | Production `S3_*` / `REGISTRY_PASSWORD` |
+
+Runtime secrets belong only as **env vars / platform secrets** when you run the container. The image itself ships no credentials — the entrypoint only reads them at start.
+
+`.dockerignore` keeps `.env`, `.git`, `.serena`, keys, etc. out of the Docker build context.
 
 ## Quick start (real S3)
 
