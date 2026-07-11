@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"danielgtmn-dockerregistry/internal/auth"
@@ -57,9 +58,12 @@ func main() {
 
 	bin := cfg.RegistryBin
 	args := []string{bin, "serve", cfg.ConfigPath}
-	if err := syscall.Exec(bin, args, os.Environ()); err != nil {
+	// Drop entrypoint-only vars so distribution does not warn about unknown REGISTRY_*.
+	env := scrubRegistryEnv(os.Environ())
+	if err := syscall.Exec(bin, args, env); err != nil {
 		log.Printf("exec failed (%v), falling back to Command", err)
 		cmd := exec.Command(bin, "serve", cfg.ConfigPath)
+		cmd.Env = env
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		cmd.Stdin = os.Stdin
@@ -67,6 +71,37 @@ func main() {
 			log.Fatalf("registry: %v", err)
 		}
 	}
+}
+
+// scrubRegistryEnv removes entrypoint-only variables before starting distribution.
+// distribution treats every REGISTRY_* key as a config override and logs warnings
+// for unknown ones (e.g. REGISTRY_USER used only by this entrypoint).
+func scrubRegistryEnv(in []string) []string {
+	drop := map[string]struct{}{
+		"REGISTRY_USER":          {},
+		"REGISTRY_PASSWORD":      {},
+		"REGISTRY_USERS":         {},
+		"REGISTRY_REALM":         {},
+		"REGISTRY_CONFIG_PATH":   {},
+		"REGISTRY_HTPASSWD_PATH": {},
+		"REGISTRY_BIN":           {},
+		"UIM_USER":               {},
+		"UIM_PASSWORD":           {},
+		"UIM_USERS":              {},
+		"UIM_CONFIG_PATH":        {},
+		"UIM_HTPASSWD_PATH":      {},
+		"UIM_REGISTRY_BIN":       {},
+		"AUTH_REALM":             {},
+	}
+	out := make([]string, 0, len(in))
+	for _, e := range in {
+		key, _, _ := strings.Cut(e, "=")
+		if _, ok := drop[key]; ok {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 func printHelp() {
@@ -90,17 +125,18 @@ S3:
   S3_FORCE_PATH_STYLE       default true when S3_ENDPOINT is set
   S3_ROOT_DIRECTORY         default /danielgtmn-dockerregistry
   S3_ENCRYPT                default false
+  S3_REDIRECT               default false (keep blob traffic on the registry)
 
 HTTP:
   HTTP_ADDR                 default :5000
-  REGISTRY_REALM            default danielgtmn-dockerregistry
+  AUTH_REALM                default danielgtmn-dockerregistry
   REGISTRY_HTTP_SECRET      optional registry HTTP secret
   LOG_LEVEL                 default info
   DELETE_ENABLED            default true
 
 Paths (container defaults):
-  REGISTRY_CONFIG_PATH      /etc/docker/registry/config.yml
-  REGISTRY_HTPASSWD_PATH    /auth/htpasswd
-  REGISTRY_BIN              /bin/registry
+  UIM_CONFIG_PATH           /etc/docker/registry/config.yml
+  UIM_HTPASSWD_PATH         /auth/htpasswd
+  UIM_REGISTRY_BIN          /bin/registry
 `)
 }

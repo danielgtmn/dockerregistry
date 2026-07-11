@@ -18,9 +18,10 @@ func TestRenderYAML_IncludesS3AndAuth(t *testing.T) {
 		S3Endpoint:       "https://minio.local:9000",
 		S3Secure:         true,
 		S3ForcePathStyle: true,
-		S3RootDirectory:  "/danielgtmn-dockerregistry",
-		LogLevel:         "info",
-		DeleteEnabled:    true,
+		S3RootDirectory:    "/danielgtmn-dockerregistry",
+		S3RedirectDisabled: true,
+		LogLevel:           "info",
+		DeleteEnabled:      true,
 	}
 	out := s.RenderYAML()
 	for _, want := range []string{
@@ -28,6 +29,7 @@ func TestRenderYAML_IncludesS3AndAuth(t *testing.T) {
 		`region: "eu-central-1"`,
 		"regionendpoint:",
 		"forcepathstyle: true",
+		"disable: true",
 		"htpasswd:",
 		"path: /auth/htpasswd",
 		"service: danielgtmn-dockerregistry",

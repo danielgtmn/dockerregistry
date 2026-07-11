@@ -30,6 +30,9 @@ type Settings struct {
 	S3ForcePathStyle bool
 	S3RootDirectory  string
 	S3Encrypt        bool
+	// S3RedirectDisabled avoids 307 redirects to object storage.
+	// Required for private MinIO / non-public S3 endpoints (clients cannot reach them).
+	S3RedirectDisabled bool
 
 	// Optional
 	LogLevel      string
@@ -47,10 +50,10 @@ type User struct {
 func Load() (Settings, error) {
 	s := Settings{
 		HTTPAddr:         env("HTTP_ADDR", ":5000"),
-		Realm:            env("REGISTRY_REALM", "danielgtmn-dockerregistry"),
-		ConfigPath:       env("REGISTRY_CONFIG_PATH", "/etc/docker/registry/config.yml"),
-		HtpasswdPath:     env("REGISTRY_HTPASSWD_PATH", "/auth/htpasswd"),
-		RegistryBin:      env("REGISTRY_BIN", "/bin/registry"),
+		Realm:            firstEnv("AUTH_REALM", "REGISTRY_REALM"),
+		ConfigPath:       firstEnv("UIM_CONFIG_PATH", "REGISTRY_CONFIG_PATH"),
+		HtpasswdPath:     firstEnv("UIM_HTPASSWD_PATH", "REGISTRY_HTPASSWD_PATH"),
+		RegistryBin:      firstEnv("UIM_REGISTRY_BIN", "REGISTRY_BIN"),
 		S3AccessKey:      firstEnv("S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID"),
 		S3SecretKey:      firstEnv("S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"),
 		S3Region:         firstEnv("S3_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"),
@@ -60,11 +63,26 @@ func Load() (Settings, error) {
 		S3ForcePathStyle: envBool("S3_FORCE_PATH_STYLE", false),
 		S3RootDirectory:  env("S3_ROOT_DIRECTORY", "/danielgtmn-dockerregistry"),
 		S3Encrypt:        envBool("S3_ENCRYPT", false),
-		LogLevel:         env("LOG_LEVEL", "info"),
-		DeleteEnabled:    envBool("DELETE_ENABLED", true),
-		HTTPSecret:       env("REGISTRY_HTTP_SECRET", ""),
+		// Default: no client redirects to S3 (works with MinIO and private buckets).
+		// Set S3_REDIRECT=true only when clients can reach the object store directly.
+		S3RedirectDisabled: !envBool("S3_REDIRECT", false),
+		LogLevel:           env("LOG_LEVEL", "info"),
+		DeleteEnabled:      envBool("DELETE_ENABLED", true),
+		HTTPSecret:         env("REGISTRY_HTTP_SECRET", ""),
 	}
 
+	if s.Realm == "" {
+		s.Realm = "danielgtmn-dockerregistry"
+	}
+	if s.ConfigPath == "" {
+		s.ConfigPath = "/etc/docker/registry/config.yml"
+	}
+	if s.HtpasswdPath == "" {
+		s.HtpasswdPath = "/auth/htpasswd"
+	}
+	if s.RegistryBin == "" {
+		s.RegistryBin = "/bin/registry"
+	}
 	if s.S3Region == "" {
 		s.S3Region = "us-east-1"
 	}
@@ -85,6 +103,10 @@ func Load() (Settings, error) {
 	// MinIO / custom endpoints usually need path-style addressing.
 	if s.S3Endpoint != "" && os.Getenv("S3_FORCE_PATH_STYLE") == "" {
 		s.S3ForcePathStyle = true
+	}
+	// Custom endpoints are almost never reachable as public redirect targets.
+	if s.S3Endpoint != "" && os.Getenv("S3_REDIRECT") == "" {
+		s.S3RedirectDisabled = true
 	}
 
 	return s, nil
@@ -152,7 +174,7 @@ func (s Settings) RenderYAML() string {
 	fmt.Fprintf(&b, "  delete:\n")
 	fmt.Fprintf(&b, "    enabled: %t\n", s.DeleteEnabled)
 	fmt.Fprintf(&b, "  redirect:\n")
-	fmt.Fprintf(&b, "    disable: false\n")
+	fmt.Fprintf(&b, "    disable: %t\n", s.S3RedirectDisabled)
 	fmt.Fprintf(&b, "http:\n")
 	fmt.Fprintf(&b, "  addr: %s\n", quote(s.HTTPAddr))
 	if s.HTTPSecret != "" {
