@@ -1,139 +1,97 @@
 # dockerregistry
 
-Private Docker/OCI registry based on **[distribution/registry](https://github.com/distribution/distribution)** (Registry 2).
+A private registry for container images, in one Go program, on your own
+server.
 
-Repo: [github.com/danielgtmn/dockerregistry](https://github.com/danielgtmn/dockerregistry)
+> **Early stage.** It stores and serves images for docker, podman and every
+> other client of the OCI distribution protocol, signs people in with
+> passwords or access tokens, and deletes old tags on a schedule. A web
+> interface comes later ([roadmap](.okf/roadmap.md)).
 
-A small Go entrypoint (`danielgtmn-dockerregistry`) turns environment variables into:
+## Why
 
-- **HTTP Basic Auth** (htpasswd)
-- **S3 storage** (AWS or S3-compatible: MinIO, R2, …)
+- **Your images, your storage.** Keep them in a directory on the server, in
+  S3 or S3-compatible object storage (AWS, Hetzner, Backblaze, MinIO, …) or
+  on an SFTP server such as a storage box.
+- **Real accounts.** Each person or machine gets its own name and role
+  (pull, push or admin), and access tokens for CI that you can take back
+  one at a time, instead of one shared password.
+- **Old tags go away by themselves.** Per repository, keep the newest *N*
+  tags and every tag matching a pattern such as `latest` or `release-*`;
+  the space they used is freed in the same run.
+- **Speaks the standard.** It passes the OCI distribution-spec conformance
+  suite, so `docker login`, `push`, `pull`, multi-platform images,
+  signatures and other attached artifacts work as usual.
 
-Image layers and manifests live in the bucket — **not on the server disk**.
+## Quick start (Docker)
 
-```text
-docker push/pull
-      │
-      ▼
-┌─────────────────────────────────────┐
-│  Container: danielgtmn-dockerregistry │
-│  entrypoint → /bin/registry serve   │
-└──────────────────┬──────────────────┘
-                   │
-                   ▼
-              S3 bucket
+```sh
+docker run -d --name registry -p 5000:5000 -v registry-data:/data \
+  -e DOCKERREGISTRY_ADMIN_USER=admin \
+  -e DOCKERREGISTRY_ADMIN_PASSWORD='choose-a-long-password' \
+  ghcr.io/ownlabs-dev/dockerregistry:latest
+
+docker login localhost:5000 -u admin
+docker tag alpine:3 localhost:5000/tools/alpine:3
+docker push localhost:5000/tools/alpine:3
 ```
 
-## Image (GHCR)
+Put a reverse proxy with HTTPS in front for anything but `localhost`
+(Docker refuses plain HTTP elsewhere). The administrator is only created
+while there is no user yet; afterwards you can drop the two variables.
 
-On every version tag (`v*`) GitHub Actions builds multi-arch images and pushes them to:
+## People and access tokens
 
-`ghcr.io/danielgtmn/dockerregistry`
-
-```bash
-# after a release, e.g. v1.0.0
-docker pull ghcr.io/danielgtmn/dockerregistry:1.0.0
-docker pull ghcr.io/danielgtmn/dockerregistry:latest
+```sh
+docker exec registry dockerregistry admin user add -role push ci-bot
+docker exec registry dockerregistry admin token create ci-bot "build server"
+# prints dkr_… once: use it as the password, e.g. in CI:
+echo "$TOKEN" | docker login registry.example.com -u ci-bot --password-stdin
 ```
 
-Publish a version:
+Roles: **pull** reads, **push** also writes, **admin** also deletes. A token
+can have less access than its user, never more. More:
+[Users and tokens](https://github.com/ownlabs-dev/dockerregistry/wiki/Users-and-Tokens).
 
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-# or: GitHub → Releases → Create release (tag v1.0.0)
+## Deleting old tags
+
+```sh
+# keep the 10 newest tags of every repository below team/, and always latest and release-*
+docker exec registry dockerregistry admin retention add -keep 10 -keep-tags 'latest,release-*' 'team/**'
+docker exec registry dockerregistry admin retention run -dry-run   # see what would go
 ```
 
-### What must not go into the repo / image
+Rules run every night at 3:00 (`DOCKERREGISTRY_RETENTION_SCHEDULE`), followed
+by a cleanup that frees the space of what no tag needs any more. More:
+[Retention](https://github.com/ownlabs-dev/dockerregistry/wiki/Retention).
 
-| OK in git | Never commit / never bake into the image |
-|-----------|------------------------------------------|
-| `.env.example` (placeholders) | Real `.env` with passwords / AWS keys |
-| Source, Dockerfile, workflow | `*.pem`, private keys, kubeconfigs |
-| Fake test credentials | Production `S3_*` / `REGISTRY_PASSWORD` |
+## Storage
 
-Runtime secrets belong only as **env vars / platform secrets** when you run the container. The image itself ships no credentials — the entrypoint only reads them at start.
+```sh
+# S3 or S3-compatible
+-e DOCKERREGISTRY_STORAGE=s3 -e DOCKERREGISTRY_S3_ENDPOINT=https://fsn1.your-objectstorage.com \
+-e DOCKERREGISTRY_S3_REGION=fsn1 -e DOCKERREGISTRY_S3_BUCKET=images \
+-e DOCKERREGISTRY_S3_ACCESS_KEY=… -e DOCKERREGISTRY_S3_SECRET_KEY=…
 
-`.dockerignore` keeps `.env`, `.git`, `.serena`, keys, etc. out of the Docker build context.
-
-## Quick start (real S3)
-
-```bash
-# from GHCR
-docker run --rm -p 5000:5000 \
-  -e REGISTRY_USER=admin \
-  -e REGISTRY_PASSWORD=secret \
-  -e S3_BUCKET=my-registry \
-  -e S3_REGION=eu-central-1 \
-  -e S3_ACCESS_KEY=... \
-  -e S3_SECRET_KEY=... \
-  ghcr.io/danielgtmn/dockerregistry:latest
-
-# or build locally
-docker build -t danielgtmn-dockerregistry .
+# SFTP (the host key is what ssh-keyscan prints for the server)
+-e DOCKERREGISTRY_STORAGE=sftp -e DOCKERREGISTRY_SFTP_ADDR=u12345.your-storagebox.de:23 \
+-e DOCKERREGISTRY_SFTP_USER=u12345 -e DOCKERREGISTRY_SFTP_PASSWORD=… \
+-e DOCKERREGISTRY_SFTP_HOST_KEY='ssh-ed25519 AAAA…' -e DOCKERREGISTRY_SFTP_ROOT=images
 ```
 
-```bash
-docker login localhost:5000   # admin / secret
-docker tag alpine:latest localhost:5000/alpine:latest
-docker push localhost:5000/alpine:latest
-docker pull localhost:5000/alpine:latest
-```
+Users, tags and rules stay in a database in the data volume, or in Postgres
+with `DOCKERREGISTRY_DATABASE=postgres://…`. More:
+[Storage](https://github.com/ownlabs-dev/dockerregistry/wiki/Storage), all
+settings: [Reference](https://github.com/ownlabs-dev/dockerregistry/wiki/Reference).
 
-For HTTPS, put Caddy/Traefik/Cloudflare in front; the registry can stay HTTP internally.
+## Documentation
 
-## Local stack (optional Compose + MinIO)
-
-Compose is **optional** — only for local testing with MinIO:
-
-```bash
-cp .env.example .env
-docker compose up --build
-# Registry: http://localhost:5000
-# MinIO console: http://localhost:9001
-```
-
-## Environment
-
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `REGISTRY_USER` | yes* | | Basic-auth user |
-| `REGISTRY_PASSWORD` | yes* | | Basic-auth password |
-| `REGISTRY_USERS` | yes* | | Multi-user: `a:pass,b:pass` |
-| `S3_BUCKET` | yes | | Bucket name |
-| `S3_REGION` | | `us-east-1` | Also `AWS_REGION` |
-| `S3_ACCESS_KEY` | | | Also `AWS_ACCESS_KEY_ID` |
-| `S3_SECRET_KEY` | | | Also `AWS_SECRET_ACCESS_KEY` |
-| `S3_ENDPOINT` | | | Custom endpoint (MinIO/R2) |
-| `S3_SECURE` | | `true` | TLS to S3 |
-| `S3_FORCE_PATH_STYLE` | | `true` if endpoint set | Path-style URLs |
-| `S3_ROOT_DIRECTORY` | | `/danielgtmn-dockerregistry` | Key prefix in bucket |
-| `HTTP_ADDR` | | `:5000` | Listen address |
-| `REGISTRY_REALM` | | `danielgtmn-dockerregistry` | Auth realm |
-| `LOG_LEVEL` | | `info` | Registry log level |
-| `DELETE_ENABLED` | | `true` | Allow manifest delete |
-
-\* Either `REGISTRY_USER`+`REGISTRY_PASSWORD` or `REGISTRY_USERS`.
-
-## What this is / isn’t
-
-| Is | Isn’t |
-|----|--------|
-| Official distribution + thin env wrapper | A from-scratch registry protocol |
-| One (or more) fixed basic-auth users | OAuth/RBAC |
-| Stateless app server (data in S3) | Local filesystem image storage |
-| Runnable via `docker run` | Dependent on Compose |
-
-## Develop
-
-```bash
-go test ./...
-go build -o danielgtmn-dockerregistry ./cmd/danielgtmn-dockerregistry
-```
-
-Without the official `/bin/registry` binary, the process will fail after writing config (expected outside the container).
+- [Wiki](https://github.com/ownlabs-dev/dockerregistry/wiki): using and running the registry
+- [CONTRIBUTING.md](CONTRIBUTING.md): building, testing, running it locally
+- [AGENTS.md](AGENTS.md): the rules for people and AI coding agents
+- [.okf/](.okf/index.md): architecture, decisions and the roadmap
+- [SECURITY.md](SECURITY.md): reporting a vulnerability
 
 ## License
 
-Entrypoint code in this repo: use as you like.  
-`distribution/registry` remains under its upstream license.
+[AGPL-3.0](LICENSE).
