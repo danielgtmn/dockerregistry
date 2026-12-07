@@ -1,35 +1,18 @@
-# Secrets & local env (never into build context)
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-id_rsa*
-credentials*
-.aws/
-
-# VCS / IDE / agent junk
 .git
 .github
-.serena
-.idea
-.vscode
-*.swp
-.DS_Store
-
-# Build artifacts
-bin/
-dist/
-danielgtmn-dockerregistry
-coverage.out
-*.exe
-
-# Docs not needed for image build
-README.md
-docker-compose.yml
-.gitignore
-.gitattributes
+.okf
+.claude
 .dockerignore
-
-# Tests (optional in builder; exclude to keep context small)
-**/*_test.go
+Dockerfile
+docker-compose*.yml
+*.md
+!README.md
+bin
+dist
+data
+wiki
+docs
+.env
+.env.*
+*.pem
+*.key
