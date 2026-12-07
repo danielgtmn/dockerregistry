@@ -8,7 +8,7 @@ require (
 	github.com/ownlabs-dev/depot v0.3.0
 	github.com/ownlabs-dev/panzerschrank v0.2.0
 	github.com/ownlabs-dev/sesam/v2 v2.5.1
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
