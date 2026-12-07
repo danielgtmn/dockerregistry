@@ -1,8 +1,8 @@
-.env
-*.exe
 /bin/
 /dist/
-/danielgtmn-dockerregistry
+/data/
 /coverage.out
+.env
 .DS_Store
 .serena/
+/conformance-results/

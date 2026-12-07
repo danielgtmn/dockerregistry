@@ -1,0 +1,14 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/ownlabs-dev/dockerregistry/discussions
+    about: Ask how something works, or share an idea before it becomes an issue.
+  - name: Report a security problem
+    url: https://github.com/ownlabs-dev/dockerregistry/security/advisories/new
+    about: Privately, please. Never in a public issue.
+  - name: Documentation
+    url: https://github.com/ownlabs-dev/dockerregistry/wiki
+    about: Installation, configuration and how everything works.
+  - name: Roadmap
+    url: https://github.com/ownlabs-dev/dockerregistry/milestones
+    about: What is done, what comes next.

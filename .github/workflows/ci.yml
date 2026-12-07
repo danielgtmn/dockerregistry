@@ -1,8 +1,7 @@
-name: CI
+name: ci
 
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
 
@@ -10,24 +9,76 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: test
+  go:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      # The store, access and registry tests also run on Postgres
+      # (internal/store/storetest); each test makes a database of its own.
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      DOCKERREGISTRY_TEST_POSTGRES: postgres://postgres@localhost:5432/postgres?sslmode=disable
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Test the commit check
+        run: scripts/commit-type_test.sh
 
-      - name: Test
-        run: go test ./...
+  # The real Docker client against the built container: login, push, pull,
+  # tag listing, retention and garbage collection, on every storage.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        storage: [local, s3, sftp]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: End-to-end test (${{ matrix.storage }})
+        env:
+          E2E_LARGE_MB: "300"
+        run: scripts/e2e.sh ${{ matrix.storage }}
 
-      - name: Build
-        run: go build -o /tmp/danielgtmn-dockerregistry ./cmd/danielgtmn-dockerregistry
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: OCI distribution-spec conformance
+        run: |
+          scripts/conformance.sh
+          grep -q 'FAIL\.*: *0$' conformance-results/output.txt
+          grep -q 'Error\.*: *0$' conformance-results/output.txt
 
-      - name: Vet
-        run: go vet ./...
+  okf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Check the knowledge bundle
+        run: uv run .claude/skills/okf-validate/scripts/okf_validate.py .okf --strict
