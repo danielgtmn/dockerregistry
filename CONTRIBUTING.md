@@ -23,7 +23,7 @@ Thanks for wanting to help. A few things make it easier for everyone:
 
 ## Build and test
 
-You need Go (the version in [`go.mod`](go.mod)) and Docker for the tests on
+You need Go (the version in [`go.mod`](go.mod)), and Docker, curl and jq for the tests on
 Postgres, the end-to-end test and the conformance suite.
 
 ```sh

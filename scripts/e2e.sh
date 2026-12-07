@@ -6,8 +6,8 @@
 #
 #   scripts/e2e.sh [local|s3|sftp]     (default local)
 #
-# s3 starts MinIO in a container, sftp an OpenSSH SFTP server. Needs Docker
-# and curl; builds the image dockerregistry:e2e first unless E2E_NO_BUILD=1.
+# s3 starts MinIO in a container, sftp an OpenSSH SFTP server. Needs Docker,
+# curl and jq; builds the image dockerregistry:e2e first unless E2E_NO_BUILD=1.
 # Everything it starts is removed at the end (E2E_KEEP=1 keeps it).
 # E2E_LARGE_MB=500 also pushes and pulls an image with a layer that large.
 set -euo pipefail
@@ -28,8 +28,9 @@ cleanup() {
   [ "${E2E_KEEP:-}" = 1 ] && return
   docker rm -f "$name" "$name-minio" "$name-sftp" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
+  rm -f /tmp/dr-e2e-v2 /tmp/dr-e2e-kept
   docker logout "$reg" >/dev/null 2>&1 || true
-  for t in v1 v2 v3 v4 latest; do docker rmi -f "$reg/$repo:$t" "e2e-src:$t" >/dev/null 2>&1 || true; done
+  for t in v1 v2 v3 v4 v5 latest; do docker rmi -f "$reg/$repo:$t" "e2e-src:$t" >/dev/null 2>&1 || true; done
   docker rmi -f "$reg/library/alpine:3" "$reg/large/app:1" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -62,7 +63,7 @@ s3)
     sleep 1
   done
   curl -fsS --aws-sigv4 "aws:amz:us-east-1:s3" --user e2e-access:e2e-secret-key -X PUT http://127.0.0.1:19101/images
-  storage_env=(-e DOCKERREGISTRY_STORAGE=s3 -e DOCKERREGISTRY_S3_ENDPOINT=http://$name-minio:9000
+  storage_env=(-e DOCKERREGISTRY_STORAGE=s3 -e "DOCKERREGISTRY_S3_ENDPOINT=http://$name-minio:9000"
     -e DOCKERREGISTRY_S3_BUCKET=images -e DOCKERREGISTRY_S3_PREFIX=registry -e DOCKERREGISTRY_S3_PATH_STYLE=true
     -e DOCKERREGISTRY_S3_ACCESS_KEY=e2e-access -e DOCKERREGISTRY_S3_SECRET_KEY=e2e-secret-key)
   ;;
@@ -76,7 +77,7 @@ sftp)
   done
   [ -n "$hostkey" ] || fail "no host key from the SFTP server"
   sleep 2
-  storage_env=(-e DOCKERREGISTRY_STORAGE=sftp -e DOCKERREGISTRY_SFTP_ADDR=$name-sftp:22 -e DOCKERREGISTRY_SFTP_USER=e2e
+  storage_env=(-e DOCKERREGISTRY_STORAGE=sftp -e "DOCKERREGISTRY_SFTP_ADDR=$name-sftp:22" -e DOCKERREGISTRY_SFTP_USER=e2e
     -e DOCKERREGISTRY_SFTP_PASSWORD=e2e-sftp-password -e "DOCKERREGISTRY_SFTP_HOST_KEY=$hostkey" -e DOCKERREGISTRY_SFTP_ROOT=images)
   ;;
 *) fail "storage $storage: give local, s3 or sftp" ;;
@@ -91,6 +92,38 @@ for _ in $(seq 1 60); do
 done
 curl -fsS "http://$reg/healthz" >/dev/null || { docker logs "$name"; fail "the registry did not start"; }
 adm() { docker exec "$name" dockerregistry admin "$@"; }
+
+sha256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
+
+# What a tag stores depends on Docker's image store: the classic one pushes
+# an image manifest, the containerd one an index with the image for one
+# platform and an attestation manifest next to it. These helpers follow
+# either, as a client does.
+accept='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json'
+manifest() { curl -fsS -u "admin:$token" -H "Accept: $accept" "http://$reg/v2/$1/manifests/$2"; }
+
+# image_manifest REPO REF: the image manifest for the (one) real platform.
+image_manifest() {
+  local m d
+  m=$(manifest "$1" "$2")
+  if [ "$(jq -r '.manifests != null' <<<"$m")" = true ]; then
+    d=$(jq -r '[.manifests[] | select(.platform.os != "unknown")][0].digest' <<<"$m")
+    m=$(manifest "$1" "$d")
+  fi
+  printf '%s\n' "$m"
+}
+
+# blobs REPO REF: "digest size" of every blob the tag needs, through an
+# index and its attestation manifests too.
+blobs() {
+  local m d
+  m=$(manifest "$1" "$2")
+  if [ "$(jq -r '.manifests != null' <<<"$m")" = true ]; then
+    for d in $(jq -r '.manifests[].digest' <<<"$m"); do blobs "$1" "$d"; done
+  else
+    jq -r '(.config, .layers[]) | "\(.digest) \(.size)"' <<<"$m"
+  fi
+}
 
 # parts counts the stored pieces of image content where the storage keeps
 # them, to see that content really lands there and is removed again.
@@ -134,11 +167,11 @@ if [ "$large" -gt 0 ]; then
   time docker push -q "$reg/large/app:1"
   # Docker keeps the layer in its build cache, so download it directly too
   # and compare its digest.
-  layer=$(curl -fsS -u "admin:$token" -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json' \
-    "http://$reg/v2/large/app/manifests/1" | tr ',' '\n' | grep -o 'sha256:[a-f0-9]*' | tail -1)
-  got=$(curl -fsS -u "admin:$token" "http://$reg/v2/large/app/blobs/$layer" | shasum -a 256 | cut -d' ' -f1)
+  read -r layer size < <(image_manifest large/app 1 | jq -r '.layers[-1] | "\(.digest) \(.size)"')
+  got=$(curl -fsS -u "admin:$token" "http://$reg/v2/large/app/blobs/$layer" | sha256)
   [ "sha256:$got" = "$layer" ] || fail "the large layer reads back as sha256:$got, not $layer"
-  n=$(curl -fsS -u "admin:$token" -H 'Range: bytes=100000000-100999999' "http://$reg/v2/large/app/blobs/$layer" | wc -c | tr -d ' ')
+  mid=$((size / 2))
+  n=$(curl -fsS -u "admin:$token" -H "Range: bytes=$mid-$((mid + 999999))" "http://$reg/v2/large/app/blobs/$layer" | wc -c | tr -d ' ')
   [ "$n" = 1000000 ] || fail "a range of the large layer has $n bytes"
   docker rmi -f "$reg/large/app:1" >/dev/null
   docker builder prune -af >/dev/null 2>&1 || true
@@ -160,8 +193,14 @@ tags=$(curl -fsS -H "Authorization: Bearer $bearer" "http://$reg/v2/$repo/tags/l
 echo "$tags"
 [ "$tags" = '{"name":"e2e/app","tags":["latest","v1","v2","v3","v4"]}' ] || fail "unexpected tags"
 curl -fsS -u "admin:$token" "http://$reg/v2/_catalog"
-v2layer=$(curl -fsS -u "admin:$token" -H 'Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.index.v1+json' \
-  "http://$reg/v2/$repo/manifests/v2" | tr ',' '\n' | grep -o 'sha256:[a-f0-9]*' | tail -1)
+# The blobs only v2 needs (its layer, its configuration and, with the
+# containerd image store, its attestation) must go; those of the kept tags
+# must stay. v1 is the same image as latest.
+blobs "$repo" v2 | sort -u >/tmp/dr-e2e-v2
+for t in latest v3 v4; do blobs "$repo" "$t"; done | sort -u >/tmp/dr-e2e-kept
+gone=$(comm -23 /tmp/dr-e2e-v2 /tmp/dr-e2e-kept)
+gone_parts=$(awk '$2 > 0' <<<"$gone" | wc -l | tr -d ' ') # an empty blob has no stored part
+[ -n "$gone" ] || fail "v2 has no blobs of its own"
 
 before=$(parts | tr -d ' ')
 echo "stored parts: $before"
@@ -178,11 +217,17 @@ step "check: v1 and v2 are gone, latest, v3 and v4 still pull"
 tags=$(curl -fsS -u "admin:$token" "http://$reg/v2/$repo/tags/list")
 echo "$tags"
 [ "$tags" = '{"name":"e2e/app","tags":["latest","v3","v4"]}' ] || fail "unexpected tags after retention"
-code=$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$token" -I "http://$reg/v2/$repo/blobs/$v2layer")
-[ "$code" = 404 ] || fail "the layer only v2 used is still there ($code)"
+while read -r d _; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$token" -I "http://$reg/v2/$repo/blobs/$d")
+  [ "$code" = 404 ] || fail "$d, which only v2 used, is still there ($code)"
+done <<<"$gone"
+while read -r d _; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$token" -I "http://$reg/v2/$repo/blobs/$d")
+  [ "$code" = 200 ] || fail "$d, which a kept tag uses, is gone ($code)"
+done </tmp/dr-e2e-kept
 after=$(parts | tr -d ' ')
-echo "stored parts: $after"
-[ "$after" -eq $((before - 2)) ] || fail "want 2 parts fewer (v2's config and layer), have $before -> $after"
+echo "stored parts: $after (v2 alone used $gone_parts)"
+[ "$after" -eq $((before - gone_parts)) ] || fail "want $gone_parts parts fewer, have $before -> $after"
 for t in v1 v2 v3 v4 latest; do docker rmi -f "$reg/$repo:$t" "e2e-src:$t" >/dev/null 2>&1 || true; done
 if docker pull -q "$reg/$repo:v2" >/dev/null 2>&1; then fail "v2 still pulls"; fi
 if docker pull -q "$reg/$repo:v1" >/dev/null 2>&1; then fail "v1 still pulls"; fi
@@ -194,6 +239,13 @@ docker rmi -f "$reg/library/alpine:3" >/dev/null && docker pull -q "$reg/library
 step "a pull-only token cannot push"
 ro=$(adm token create -access pull admin read-only | grep '^dkr_')
 echo "$ro" | docker login "$reg" -u admin --password-stdin >/dev/null
-if docker push -q "$reg/$repo:v4" >/dev/null 2>&1; then fail "a pull-only token pushed"; fi
+# Content the registry does not have yet, under a new tag: pushing v4 again
+# proves nothing, as Docker with the containerd image store sees the tag is
+# there already and writes nothing.
+printf 'FROM alpine:3\nRUN echo read-only > /version\n' | docker build -q -t "$reg/$repo:v5" - >/dev/null
+if docker push -q "$reg/$repo:v5" >/dev/null 2>&1; then fail "a pull-only token pushed"; fi
+code=$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$token" -I "http://$reg/v2/$repo/manifests/v5")
+[ "$code" = 404 ] || fail "v5 exists after a push with a pull-only token ($code)"
+docker rmi -f "$reg/$repo:v5" >/dev/null
 
 printf '\nPASS (%s)\n' "$storage"
